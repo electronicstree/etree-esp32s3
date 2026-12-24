@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 #define E32LINK_MAGIC      0x4C323345u   // "E32L"
-#define E32LINK_VERSION    18u            // ESP32-S3 only (ESP32 / C3: 14): 15 SD host, 16 LCD_CAM, 17 chip temperature, 18 LCD read
+#define E32LINK_VERSION    18u            // ESP32-S3 only (ESP32 / C3: 14): 15 SD host, 16 LCD_CAM, 17 chip temperature, 18 LCD read (+ E32_EV_USB_HID: only added, 18 stays)
 #define E32LINK_SD_BUF     65536u         // bytes per SD data direction, power of two
 #define E32LINK_RING_SIZE  16384u        // events per ring, power of two
 #define E32LINK_MAX_PINS   100           // pinmap[0] = count, pinmap[1..99]
@@ -131,6 +131,10 @@ enum
 
     E32_EV_LCD_READ = 31,     // the RD pin of a display on the direct link fell, reserved = request seq: the engine waits for busResp =
                               //   byte on D0..D7 | 0x100, 0 = nobody answers. The model answers inside the slice (busElapsedNs = 0)
+    E32_EV_USB_HID  = 32,     // only with the engine option --usb-real: what the sketch's USB keyboard / mouse does, for the real PC.
+                              //   a = 0 key (b = HID usage 0x04..0xE7, c = 1 down / 0 up; down again = repeat), 1 media key (b = consumer usage, c),
+                              //   2 mouse movement (b, c = int32 dx, dy), 3 mouse button (b = 1 left, 2 right, 3 middle, 4 back, 5 forward, c),
+                              //   4 wheel (b, c = int32 vertical, horizontal), 5 the USB cable is off: release everything
 
     // model -> engine (ns is ignored: applied at the next slice boundary)
     E32_EV_PIN_IN   = 64,     // a = board pin, b = level 0/1

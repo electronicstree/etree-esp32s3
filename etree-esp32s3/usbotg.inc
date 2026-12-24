@@ -11,8 +11,8 @@
 //   - CDC (first port): opened by a terminal (DTR + RTS), bytes = link port 3 (USBTX / USBRX) at --usb-baud,
 //     with a buffer of PC_BUF bytes in the PC;
 //   - HID: report descriptor parsed; keyboard (US layout), mouse, media keys, system keys and gamepad are written as
-//     text into the engine log, and on port 3 when the device has no CDC port. Nothing is ever typed into the
-//     real PC. Num / Caps / Scroll Lock keys come back as LED reports.
+//     text into the engine log, and on port 3 when the device has no CDC port. The engine never types into the
+//     real PC. With --usb-real keys, media keys and the relative mouse also go to the model (E32_EV_USB_HID), which can. Num / Caps / Scroll Lock keys come back as LED reports.
 //  Time: every transaction takes its bytes at 12 Mbit/s; interrupt endpoints are polled at their interval.
 //   - USB drive, MIDI, sound card, vendor, vendor HID, second serial port: usbpc.inc.
 //  Host mode (the ESP32-S3 is the USB host, virtual devices are plugged in): usbhost.inc.
@@ -22,6 +22,7 @@
 // ===========================================================================
 enum { USBOTG_ADDR = 0x60080000, USBWRAP_ADDR = 0x60039000, ETS_USB_INTR_SOURCE = 38, USB_PORT = 3, OTG_NEP = 7, PC_BUF = 4096 };
 static bool g_usbHost = false;                       // --usb-host
+static bool g_usbReal = false;                       // --usb-real
 static int  g_usbBaud = 0;                           // --usb-baud, 0 = as fast as USB
 static std::string g_usbCopy;                        // --usb-copy: file the virtual PC copies onto a USB drive
 static std::string g_usbDev;                         // --usb-dev: devices plugged in when the sketch is the USB host
@@ -38,7 +39,7 @@ enum : uint32_t {
     EI_XFRC = 1, EI_DISD = 2, EI_SETUP = 8, EI_INEPNE = 1u << 6, EI_TXFE = 1u << 7 };
 
 // ---- HID: report descriptor and reports as text -------------------------------------------------------------
-struct HidField { int id, ofs, bits, count, lmin; bool var, output; uint32_t app; uint32_t umin, umax; std::vector<uint32_t> usages; };
+struct HidField { int id, ofs, bits, count, lmin; bool var, output, rel; uint32_t app; uint32_t umin, umax; std::vector<uint32_t> usages; };
 
 struct HidPipe
 {
@@ -46,6 +47,7 @@ struct HidPipe
     bool ids = false;
     std::map<uint32_t, std::set<int>> down;          // app usage -> keys / buttons that are down
     std::map<uint32_t, std::string> last;
+    std::map<uint32_t, int> mods;                    // app usage -> modifier keys that are down (--usb-real)
 
     void parse(const std::vector<uint8_t>& d)
     {
@@ -85,7 +87,7 @@ struct HidPipe
             {
                 int& o = (h & 0xFC) == 0x80 ? ofsIn[g.id] : ofsOut[g.id];
                 if (!(v & 1))                        // not a constant (padding)
-                    f.push_back({ g.id, o, g.size, g.count, g.lmin, (v & 2) != 0, (h & 0xFC) == 0x90, app, range ? umin : 0, range ? umax : 0, us });
+                    f.push_back({ g.id, o, g.size, g.count, g.lmin, (v & 2) != 0, (h & 0xFC) == 0x90, (v & 4) != 0, app, range ? umin : 0, range ? umax : 0, us });
                 o += g.size * g.count;
             }
             us.clear(); range = false; umin = umax = 0; break;
@@ -442,6 +444,7 @@ struct UsbOtg
         if (hs == H_RUN) elog("USB: device disconnected");
         flushText();
         hs = H_OFF;
+        realOff();
         ctl.clear(); pipes.clear(); hid.clear(); typed.clear();
         stage = 0; busy = false; haveCdc = configured = false;
         mx = my = mw = mp = 0;
@@ -533,7 +536,7 @@ struct UsbOtg
         if (!ctl.empty() && stage && now >= ctlEnd && now >= ctlAt)
         {
             elog("USB: the device does not answer a control request (%02X %02X): the PC gives up", ctl.front().s[0], ctl.front().s[1]);
-            hs = H_FAIL; ctl.clear(); pipes.clear();
+            realOff(); hs = H_FAIL; ctl.clear(); pipes.clear();
             return;
         }
         int64_t at; size_t len;
@@ -848,6 +851,27 @@ struct UsbOtg
         }
         else { show("[" + nm + "]"); line += "[" + nm + "]"; }
     }
+    // ---- the same input for the real PC (--usb-real) ----
+    bool realUsed = false;
+    int rpKey = 0;                                   // held key: repeated after 500 ms, 30 times a second, as a PC does
+    int64_t rpAt = 0;
+    void realIn(int kind, int b, int c) { realUsed = true; toModel(E32_EV_USB_HID, (uint16_t)kind, (uint32_t)b, (uint32_t)c); }
+    void realOff() { rpKey = 0; if (realUsed) { realUsed = false; toModel(E32_EV_USB_HID, 5, 0, 0); } }
+    void realReport(HidPipe& H, uint32_t app, const std::set<int>& old, const std::set<int>& now, int mod, std::map<uint32_t, int>& axis, bool rel)
+    {
+        const int kind = app == 0x10006 ? 0 : app == 0xC0001 ? 1 : app == 0x10002 && rel ? 3 : -1;
+        if (kind < 0) return;                        // gamepad, power / sleep keys, touch screen like pointers: only text
+        if (kind == 3 && (axis[0x10030] || axis[0x10031])) realIn(2, axis[0x10030], axis[0x10031]);
+        if (kind == 0)
+        {
+            int& m = H.mods[app];
+            for (int i = 0; i < 8; i++) if ((m ^ mod) >> i & 1) realIn(0, 0xE0 + i, mod >> i & 1);
+            m = mod;
+        }
+        for (int u : old) if (!now.count(u) && (kind || u > 3)) { realIn(kind, u, 0); if (!kind && u == rpKey) rpKey = 0; }
+        for (int u : now) if (!old.count(u) && (kind || u > 3)) { realIn(kind, u, 1); if (!kind) { rpKey = u; rpAt = now_ns() + 500000000; } }
+        if (kind == 3 && (axis[0x10038] || axis[0xC0238])) realIn(4, axis[0x10038], axis[0xC0238]);
+    }
     void hidReport(HidPipe& H, int h, const std::vector<uint8_t>& pkt)
     {
         const int id = H.ids ? pkt[0] : 0;
@@ -858,6 +882,7 @@ struct UsbOtg
         std::set<int> now;                           // keys / buttons that are down in this report
         int mod = 0;
         std::map<uint32_t, int> axis;
+        bool rel = false;
         for (const HidField& F : H.f)
         {
             if (F.output || F.id != id) continue;
@@ -874,10 +899,11 @@ struct UsbOtg
                 const uint32_t u = HidPipe::usageOf(F, (uint32_t)i);
                 if (u >> 16 == 7 && (u & 0xFFFF) >= 0xE0 && (u & 0xFFFF) <= 0xE7) { if (raw) mod |= 1 << ((u & 0xFFFF) - 0xE0); }
                 else if (F.bits == 1) { if (raw) now.insert((int)(u & 0xFFFF)); }
-                else axis[u] = F.lmin < 0 && F.bits < 32 && (raw >> (F.bits - 1) & 1) ? (int)(raw | ~0u << F.bits) : (int)raw;
+                else { if (u == 0x10030) rel = F.rel; axis[u] = F.lmin < 0 && F.bits < 32 && (raw >> (F.bits - 1) & 1) ? (int)(raw | ~0u << F.bits) : (int)raw; }
             }
         }
         std::set<int>& old = H.down[app];
+        if (g_usbReal) realReport(H, app, old, now, mod, axis, rel);
         char b[120];
         switch (app)
         {
@@ -930,6 +956,7 @@ struct UsbOtg
         if (hs != H_RUN) return;
         const int64_t now = now_ns();
         pcSlice(now);
+        if (rpKey && now >= rpAt) { rpAt = now + 33000000; realIn(0, rpKey, 1); }
         if (!line.empty() && now - lineAt > 200000000) flushText();
         if ((mx || my || mw || mp) && now - mAt > 50000000) showMouse();
     }

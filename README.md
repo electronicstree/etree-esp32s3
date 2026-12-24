@@ -64,8 +64,11 @@ MIT-licensed shared-memory link (`esp32link.h`).
 
 ### USB
 
-Nothing goes to the real USB ports of your PC. When the firmware is a USB device, a virtual PC inside the engine
+The engine never uses the real USB ports of your PC. When the firmware is a USB device, a virtual PC inside the engine
 finds it, loads a small driver for each interface and shows what it receives as text (`usbotg.inc`, `usbpc.inc`).
+With `--usb-real` the keys, media keys and relative mouse movements also go to the simulator as events
+(`E32_EV_USB_HID` in `esp32link.h`). The Proteus model can give them to Windows, so the simulated board controls
+the real PC as a real board does. The engine itself never types.
 When the firmware is a USB host, virtual devices are plugged in (`usbhost.inc`).
 
 ### Bluetooth LE
@@ -147,6 +150,7 @@ etree-esp32s3 --link <tag> --parent <pid> --flash <file.merged.bin> [options]
 | `--bt-port <port>` | Bluetooth link port; engines with the same port see each other. |
 | `--usb-host` | A virtual PC is connected to the chip's own USB port. |
 | `--usb-baud <n>` | With `--usb-host`: text is taken at the speed of a terminal with n baud (default: USB speed). |
+| `--usb-real` | With `--usb-host`: keyboard, mouse and media key input is also sent to the simulator (`E32_EV_USB_HID`). |
 | `--usb-dev <list>` | The firmware is a USB host: `keyboard`, `mouse`, `gamepad`, `serial`, `disk` (list with commas) or `hub`. |
 | `--usb-disk <file>` | Image file of the virtual USB stick (default: a new one in memory). |
 | `--usb-copy <file>` | The firmware is a USB drive: the virtual PC copies this file onto it once. |

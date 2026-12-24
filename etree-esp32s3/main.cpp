@@ -7257,6 +7257,7 @@ int main(int argc, char** argv)
         else if (a == "--ap-pass") g_apPass = next();            // password for joining the chip's soft-AP (default: --wifi-pass)
         else if (a == "--bt-mac") btMacText = next();             // Bluetooth address (default: MAC + 2)
         else if (a == "--usb-host") g_usbHost = true;             // a USB host on the board's USB connector (IO19 / IO20)
+        else if (a == "--usb-real") g_usbReal = true;             // USB keyboard / mouse input also goes to the model (E32_EV_USB_HID), which gives it to the real PC
         else if (a == "--usb-baud") g_usbBaud = atoi(next().c_str());   // speed of the terminal behind that USB host
         else if (a == "--usb-dev") g_usbDev = next();             // the sketch is the USB host: keyboard,mouse,gamepad,serial,disk or hub
         else if (a == "--usb-copy") g_usbCopy = next();           // the sketch is a USB drive: the PC copies this file onto it
